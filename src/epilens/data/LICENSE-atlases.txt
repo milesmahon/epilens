@@ -1,0 +1,16 @@
+The region labels in atlas.npz, and neuromorphometrics.csv and aal3.csv, come from the atlases CAT (the
+Computational Anatomy Toolbox, https://neuro-jena.github.io/cat/) ships in MNI152NLin2009cAsym space. CAT made them
+by registering each atlas's original labels to that template with its own processing. epilens uses them as CAT ships
+them, on CAT's 1 mm grid.
+
+Neuromorphometrics (every named region except the two below)
+  The labels were provided by Neuromorphometrics, Inc. (http://Neuromorphometrics.com/) under academic subscription,
+  from the MICCAI 2012 Grand Challenge and Workshop on Multi-Atlas Labeling. The MRI scans originate from the OASIS
+  project (http://www.oasis-brains.org/). These data were released under the Creative Commons
+  Attribution-NonCommercial (CC BY-NC) license.
+
+AAL3 (the pulvinar and the anterior thalamic nucleus)
+  Rolls ET, Huang C, Lin C, Feng J, Joliot M. Automated anatomical labelling atlas 3. Neuroimage 2020; 206:116189.
+  Tzourio-Mazoyer N, et al. Automated anatomical labelling of activations in SPM using a macroscopic anatomical
+  parcellation of the MNI MRI single subject brain. Neuroimage 2002; 15: 273-289.
+  https://www.oxcns.org/aal3.html

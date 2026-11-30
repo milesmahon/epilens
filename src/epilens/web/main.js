@@ -42,9 +42,17 @@ const anatomy = await fetch(`api/anatomy?plan=${plans.current.id}`).then((r) =>
 const view = initScene(document.getElementById("stage"), anatomy);
 const isPatient = anatomy.space === "patient";
 const brainNote = document.getElementById("brainNote");
-brainNote.textContent = isPatient
-  ? "Brain reconstructed from imaging"
-  : "Template brain (MNI152)";
+const fromCat = anatomy.labels_from === "patient atlas";
+brainNote.textContent = !isPatient
+  ? "Template brain (ICBM152 2009c)"
+  : fromCat
+    ? "Patient brain"
+    : "Patient brain · template deep structures";
+brainNote.title = !isPatient
+  ? "Average brain with Neuromorphometrics atlas"
+  : fromCat
+    ? "Labels and deep structures from CAT12's atlas of this patient"
+    : "No CAT12 atlas files, so labels and deep structures come from template";
 brainNote.classList.toggle("template", !isPatient);
 const atlas = makeAtlas(anatomy);
 const layer = makeElectrodeLayer(view, atlas);

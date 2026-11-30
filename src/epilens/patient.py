@@ -1,11 +1,13 @@
-"""A patient's brain from LeGUI/SPM12 `Registered/` files. Stays in memory (imaging is not written to disk)
+"""A patient's brain from CAT12 output files. Stays in memory (imaging is not written to disk)
 
 The patient atlas is a 1 mm grid in the patient's AC-PC mm, with the same label encoding and regions as
-atlas.npz. Each brain voxel takes the template label it maps to through the SPM warp.
+atlas.npz. Each brain voxel takes its label from CAT12's atlases of this patient when the folder has them, and
+otherwise from the template atlas moved onto the patient with CAT12's y_MR.
 """
 
 import base64
 import contextlib
+import csv
 import functools
 import gzip
 import io
@@ -17,6 +19,7 @@ import h5py
 import nibabel as nib
 import numpy as np
 import scipy.io
+import scipy.sparse
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
@@ -24,10 +27,12 @@ from . import __version__
 from .atlas import Atlas
 from .warp import Warp
 
-REQUIRED = ("mr", "y_mr", "surfaces", "mrgray", "mrwhite")
-OPTIONAL = ("acpcmm", "ct")
-FILE_NAMES = {"mr": "MR.nii", "y_mr": "y_MR.nii", "surfaces": "Surfaces.mat", "mrgray": "MRGray.nii",
-              "mrwhite": "MRWhite.nii", "acpcmm": "ACPCmm.mat", "ct": "CT.nii"}
+REQUIRED = ("mr", "y_mr", "surfaces", "p1mr", "p2mr")
+OPTIONAL = ("p3mr", "neuromorphometrics_mr", "aal3_mr", "acpcmm", "ct")
+FILE_NAMES = {"mr": "MR.nii", "y_mr": "y_MR.nii", "surfaces": "Surfaces.mat", "p1mr": "p1MR.nii",
+              "p2mr": "p2MR.nii", "p3mr": "p3MR.nii",
+              "neuromorphometrics_mr": "neuromorphometrics_MR.nii", "aal3_mr": "aal3_MR.nii", "acpcmm": "ACPCmm.mat",
+              "ct": "CT.nii"}
 MNI_CENTER = (0, -18, 8)   # where the view looks first, in MNI mm
 MARGIN_MM = 5              # kept around the brain mask's bounding box
 NEAR_MM = 3                # for the checks, points this close to the brain mask count as matching it
@@ -185,18 +190,127 @@ def _voxel(xyz: np.ndarray, affine: np.ndarray, shape) -> tuple[np.ndarray, np.n
     return np.where(ok[:, None], ijk, 0), ok
 
 
-def _surfaces(files: dict[str, bytes]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """BrainSurfRaw vertices and 0-based faces, and ProjSurfRaw vertices, from Surfaces.mat."""
+def _surfaces(files: dict[str, bytes]) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Cortex vertices and 0-based faces from Surfaces.mat, plus the smoothed hull's vertices if there is one.
+
+    The cortex is either a BrainSurfRaw struct or plain top-level vertices and faces. ProjSurfRaw, a smoothed
+    hull, is only used to shade the sulci darker and is optional."""
     with _reading("surfaces"):
         s = _mat(files["surfaces"])
-        v = np.asarray(s["BrainSurfRaw"]["vertices"], float)
-        f = np.asarray(s["BrainSurfRaw"]["faces"], float)
-        proj = np.asarray(s["ProjSurfRaw"]["vertices"], float)
-    if not all(a.ndim == 2 and a.shape[1] == 3 and len(a) for a in (v, f, proj)):
-        raise PatientError("Surfaces.mat: BrainSurfRaw and ProjSurfRaw should be n x 3 vertices and faces")
+        brain = s["BrainSurfRaw"] if "BrainSurfRaw" in s else s
+        v = np.asarray(brain["vertices"], float)
+        f = np.asarray(brain["faces"], float)
+        proj = np.asarray(s["ProjSurfRaw"]["vertices"], float) if "ProjSurfRaw" in s else None
+    if not all(a.ndim == 2 and a.shape[1] == 3 and len(a) for a in (v, f) + ((proj,) if proj is not None else ())):
+        raise PatientError("Surfaces.mat: vertices and faces should be n x 3")
     if np.any(f != np.round(f)) or f.min() < 1 or f.max() > len(v):  # MATLAB numbers vertices from 1
-        raise PatientError("Surfaces.mat: BrainSurfRaw faces should be vertex numbers from 1 to the number of vertices")
+        raise PatientError("Surfaces.mat: faces should be vertex numbers from 1 to the number of vertices")
     return v, f.astype(np.int64) - 1, proj
+
+
+@functools.cache
+def _cat_names(atlas: str) -> dict[str, int]:
+    """Region name -> number in one of CAT's atlases ("neuromorphometrics" or "aal3"), from CAT's own table."""
+    text = (resources.files("epilens") / "data" / f"{atlas}.csv").read_text()
+    return {r["ROIname"]: int(r["ROIid"]) for r in csv.DictReader(text.splitlines(), delimiter=";")}
+
+
+@functools.cache
+def _source(atlas: str) -> dict[int, int]:
+    """Number in CAT's atlas -> epilens region id, for the regions that come from that atlas (regions.csv)."""
+    text = (resources.files("epilens") / "data" / "regions.csv").read_text()
+    return {int(n): int(r["id"]) for r in csv.DictReader(text.splitlines()) if r["atlas"] == atlas
+            for n in r["atlas_ids"].split()}
+
+
+def _with_native_atlases(labels: np.ndarray, nmm: np.ndarray, aal3: np.ndarray | None, mask: np.ndarray,
+                         template: Atlas) -> np.ndarray:
+    """Label the brain from CAT12's atlases of this patient instead of from the template.
+
+    epilens's regions are Neuromorphometrics' own, so each one comes straight from the patient's file. What the file
+    labels but epilens doesn't name (white matter, ventricles and so on) becomes 1. The pulvinar and anterior
+    thalamic nucleus come from the patient's AAL3 file if there is one, otherwise from the template, and either way
+    only inside the thalamus the Neuromorphometrics file draws."""
+    lut = np.zeros(max(256, int(nmm.max()) + 1), np.int64)
+    lut[1:] = 1
+    for n, rid in _source("neuromorphometrics").items():
+        lut[n] = rid
+    parts = _source("aal3")
+    out = labels.copy()
+    put = mask & (nmm > 0)
+    out[put] = lut[nmm[put]]
+    for side in "LR":
+        thalamus = out == template.region("Thalamus", side).id
+        for base in ("Pulvinar", "Anterior Thalamic Nucleus"):
+            rid = template.region(base, side).id
+            here = np.isin(aal3, [n for n, r in parts.items() if r == rid]) if aal3 is not None else labels == rid
+            out[thalamus & here] = rid
+    return out
+
+
+# The deep structures drawn in 3D, and the Neuromorphometrics regions each one is made of (per side).
+# scripts/build_atlas.py uses this too
+NMM_MESH = {"Hippocampus": ["Hippocampus"], "Amygdala": ["Amygdala"], "Thalamus": ["Thalamus Proper"],
+            "Caudate": ["Caudate"], "Putamen": ["Putamen"], "Pallidum": ["Pallidum"], "Accumbens": ["Accumbens Area"],
+            "Lateral Ventricle": ["Lateral Ventricle", "Inf Lat Vent"]}
+
+
+def _patient_mesh(m: "Mesh", nmm: np.ndarray, affine: np.ndarray) -> "Mesh":
+    """A deep structure meshed from CAT12's atlas of this patient, in place of the template's shape."""
+    side, base = m.name.split(" ", 1)
+    names = _cat_names("neuromorphometrics")
+    v, f = _voxel_mesh(np.isin(nmm, [names[f"{side} {n}"] for n in NMM_MESH[base]]), affine)
+    return Mesh(m.name, m.color, v, f)
+
+
+def _voxel_mesh(mask: np.ndarray, affine: np.ndarray, smooth: int = 15) -> tuple[np.ndarray, np.ndarray]:
+    """A smooth surface around a set of voxels, in mm: the outside faces of the voxels, smoothed in a way that doesn't
+    shrink the shape (Taubin smoothing). Empty if there are no voxels."""
+    nz = np.argwhere(mask)
+    if not len(nz):
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+    lo, hi = nz.min(0), nz.max(0) + 1   # work on the structure's bounding box only
+    m = np.pad(mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]], 1)
+    corners, tris = [], []
+    for a in range(3):
+        b, c = (a + 1) % 3, (a + 2) % 3
+        step = np.diff(m.astype(np.int8), axis=a)   # +1 going into the volume along a, -1 coming out
+        for sign in (1, -1):
+            p = np.argwhere(step == sign)
+            p[:, a] += 1   # the face lies on the corner plane between the two voxels
+            quad = []
+            for db, dc in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                q = p.copy()
+                q[:, b] += db
+                q[:, c] += dc
+                quad.append(q)
+            if sign == 1:   # wind so the face points out of the volume
+                quad = quad[::-1]
+            n = sum(len(x) for x in corners)
+            corners += quad
+            k = np.arange(len(p))
+            nq = len(p)
+            ids = [n + i * nq + k for i in range(4)]
+            tris += [np.stack([ids[0], ids[1], ids[2]], 1), np.stack([ids[0], ids[2], ids[3]], 1)]
+    allc = np.concatenate(corners)
+    dims = np.array(m.shape) + 1
+    key = (allc[:, 0] * dims[1] + allc[:, 1]) * dims[2] + allc[:, 2]   # one number per corner: much faster to dedupe
+    ukey, inv = np.unique(key, return_inverse=True)
+    f = inv.reshape(-1)[np.concatenate(tris)]
+    uniq = np.stack([ukey // (dims[1] * dims[2]), ukey // dims[2] % dims[1], ukey % dims[2]], 1)
+    v = uniq.astype(float) - 1.5 + lo   # corner index in the padded box -> voxel coordinate
+    # Taubin smoothing over the mesh's edges
+    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    adj = scipy.sparse.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(v), len(v))).tocsr()
+    adj = ((adj + adj.T) > 0).astype(float)
+    avg = scipy.sparse.diags(1 / np.maximum(adj.sum(1).A1, 1)) @ adj
+    for _ in range(smooth):
+        for w in (0.5, -0.53):
+            v = v + w * (avg @ v - v)
+    v = v @ affine[:3, :3].T + affine[:3, 3]
+    if np.linalg.det(affine[:3, :3]) < 0:   # a mirrored grid (LAS) turns the faces inside out
+        f = f[:, ::-1]
+    return v.astype(np.float32), f.astype(np.uint32)
 
 
 def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
@@ -207,11 +321,20 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
     warnings = []
 
     # Open the small files and the volume headers first, so a wrong file fails before the slow steps
-    mr, gray, white = (_nifti(files, k) for k in ("mr", "mrgray", "mrwhite"))
-    if not (_same_grid(mr, gray) and _same_grid(mr, white)):   # MRGray and MRWhite are SPM's segmentation of MR
-        raise PatientError("MR.nii doesn't match MRGray.nii/MRWhite.nii (is it from another patient?)")
+    mr, gray, white = (_nifti(files, k) for k in ("mr", "p1mr", "p2mr"))
+    if not (_same_grid(mr, gray) and _same_grid(mr, white)):   # p1MR and p2MR are CAT12's segmentation of MR
+        raise PatientError("MR.nii doesn't match p1MR.nii/p2MR.nii (is it from another patient?)")
+    csf = _nifti(files, "p3mr") if "p3mr" in files else None
+    if csf is not None and not _same_grid(csf, mr):   # the CSF map is from the same segmentation
+        raise PatientError("p3MR.nii doesn't match MR.nii (is it from another patient?)")
+    nmm = _nifti(files, "neuromorphometrics_mr") if "neuromorphometrics_mr" in files else None
+    if nmm is not None and not _same_grid(nmm, mr):   # CAT12 writes the atlas on the T1's own grid
+        raise PatientError("neuromorphometrics_MR.nii doesn't match MR.nii (is it from another patient?)")
+    aal3 = _nifti(files, "aal3_mr") if "aal3_mr" in files else None
+    if aal3 is not None and not _same_grid(aal3, mr):
+        raise PatientError("aal3_MR.nii doesn't match MR.nii (is it from another patient?)")
     ct = _nifti(files, "ct") if "ct" in files else None
-    if ct is not None and not _same_grid(ct, mr):   # LeGUI reslices the CT onto the MR
+    if ct is not None and not _same_grid(ct, mr):   # the CT is resliced onto the MR
         raise PatientError("CT.nii doesn't match MR.nii (is it from another patient?)")
     acpc = None
     if "acpcmm" in files:
@@ -227,12 +350,14 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
     affine = np.eye(4)
     affine[:3, 3] = lo
     shape = tuple(int(n) for n in hi - lo + 1)
-    tissue = _sample(gray, "mrgray", shape, affine, order=0)
-    tissue += _sample(white, "mrwhite", shape, affine, order=0)
+    tissue = _sample(gray, "p1mr", shape, affine, order=0)
+    tissue += _sample(white, "p2mr", shape, affine, order=0)
+    if csf is not None:   # with CSF the mask is the whole intracranial brain, ventricles and sulci included, like the template's
+        tissue += _sample(csf, "p3mr", shape, affine, order=0)
     mask = tissue > 0.5
-    del tissue, gray, white
+    del tissue, gray, white, csf
     if not mask.any():
-        raise PatientError("MRGray and MRWhite are empty")
+        raise PatientError("p1MR (gray) and p2MR (white) are empty")
     nz = np.argwhere(mask)
     a, b = np.maximum(nz.min(axis=0) - MARGIN_MM, 0), np.minimum(nz.max(axis=0) + MARGIN_MM + 1, shape)
     mask = mask[a[0]:b[0], a[1]:b[1], a[2]:b[2]]
@@ -253,7 +378,7 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
         raise PatientError("Surfaces.mat: surface doesn't match MR (is it from another patient?)")
     y_mr = _nifti(files, "y_mr")
     with _reading("y_mr"):
-        warp = Warp.from_nifti(y_mr)
+        warp = Warp.from_nifti(y_mr)   # epilens's MNI is CAT12's template space, so y_MR applies directly
     del y_mr
     some = np.argwhere(template.labels > 0)[::8]   # a sample of the template brain is enough to tell
     if near_mask(warp.to_patient(_world(some, template.affine))) < MATCH:
@@ -275,6 +400,10 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
     tijk, ok = _voxel(mni, template.affine, template.labels.shape)
     labels = np.zeros(shape, np.uint8)
     labels[tuple(inside.T)] = np.where(ok, np.maximum(template.labels[tuple(tijk.T)], 1), 1)
+    if nmm is not None:   # CAT12's atlases of this patient replace the template's labels
+        nmm_grid = _sample(nmm, "neuromorphometrics_mr", shape, affine, order=0).astype(np.int64)
+        aal3_grid = _sample(aal3, "aal3_mr", shape, affine, order=0).astype(np.int64) if aal3 is not None else None
+        labels = _with_native_atlases(labels, nmm_grid, aal3_grid, mask, template)
     # Depth at 2 mm is plenty (it decides what counts as near the surface) and much faster than at 1 mm
     d2 = ndimage.distance_transform_edt(np.pad(mask[::2, ::2, ::2], 1))[1:-1, 1:-1, 1:-1] * 2
     depth = np.repeat(np.repeat(np.repeat(d2, 2, 0), 2, 1), 2, 2)[: shape[0], : shape[1], : shape[2]]
@@ -292,8 +421,10 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
     t = brain_v[faces]
     if np.einsum("ij,ij->", t[:, 0], np.cross(t[:, 1], t[:, 2])) < 0:  # the faces point inward, so flip them
         faces = faces[:, ::-1]
-    sulc = cKDTree(proj_v).query(brain_v)[0]
+    # sulcal depth for shading: distance in to the smoothed hull, or flat when there is none
+    sulc = cKDTree(proj_v).query(brain_v)[0] if proj_v is not None else np.zeros(len(brain_v))
     meshes = [Mesh("Brain", m.color, brain_v, faces, np.clip(sulc, 0, 255)) if m.name == "Brain"
+              else _patient_mesh(m, nmm_grid, affine) if nmm is not None
               else Mesh(m.name, m.color, warp.to_patient(m.v.astype(float)), m.f) for m in template_meshes()]
 
     landmarks = {}
@@ -305,5 +436,6 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
                             "the MR may not be in AC-PC space.")
 
     payload = anatomy_json(meshes, atlas, space="patient", center=warp.to_patient(MNI_CENTER).tolist(),
-                           volumes=volumes, landmarks=landmarks)
+                           volumes=volumes, landmarks=landmarks,
+                           labels_from="patient atlas" if nmm is not None else "template atlas")
     return Patient(atlas, warp, payload, warnings)

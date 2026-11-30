@@ -104,7 +104,7 @@ export function makeSections({ view, plans, atlas, anatomy }) {
     { class: "sourceNote" + (isPatient ? "" : " template") },
     isPatient
       ? `Patient ${firstVol ? scanName(firstVol) : "scan missing"}`
-      : "Template T1 (ICBM152)",
+      : "Template T1 (ICBM152 2009c)",
   );
   const bar = h("div", { class: "secBar" }, "Cursor", at, info);
   if (Object.keys(volumes).length > 1) {

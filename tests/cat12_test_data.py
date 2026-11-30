@@ -1,4 +1,4 @@
-"""Fake LeGUI/SPM12 data for tests."""
+"""Fake CAT12 output for tests."""
 import io
 from importlib import resources
 
@@ -24,8 +24,8 @@ def _nifti(data: np.ndarray, affine: np.ndarray) -> bytes:
     return nib.Nifti1Image(data, affine).to_bytes()
 
 
-def make_legui(T: np.ndarray, *, surface_shift=(0, 0, 0), with_ct=True) -> dict[str, bytes]:
-    """Fake LeGUI `Registered/` files (keyed like `patient.file_key`) for a patient whose brain is the template moved by T.
+def make_cat12(T: np.ndarray, *, surface_shift=(0, 0, 0), with_ct=True) -> dict[str, bytes]:
+    """Fake CAT12 files (keyed like `patient.file_key`) for a patient whose brain is the template moved by T.
 
     Volumes are on 2 mm grids for faster tests.
     """
@@ -68,8 +68,8 @@ def make_legui(T: np.ndarray, *, surface_shift=(0, 0, 0), with_ct=True) -> dict[
     files = {
         "mr": _nifti(mr, affine),
         "y_mr": _nifti(warp.field.reshape(*warp.field.shape[:3], 1, 3), warp.affine),
-        "mrgray": _nifti(gray, affine),
-        "mrwhite": _nifti(white, affine),
+        "p1mr": _nifti(gray, affine),
+        "p2mr": _nifti(white, affine),
         "surfaces": surfaces.getvalue(),
         "acpcmm": acpc.getvalue(),
     }

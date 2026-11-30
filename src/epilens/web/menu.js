@@ -6,9 +6,9 @@ import { rememberTabs } from "./ui.js";
 const DROP_TEXT =
   "Drop CSV or Excel files to add electrodes, or drop a reconstruction folder";
 
-// LeGUI files to send to the server, which checks that none are missing
+// CAT12 files to send to the server, which checks that none are missing
 const PATIENT_FILE =
-  /^(mr|y_mr|surfaces|mrgray|mrwhite|acpcmm|ct)\.(nii|nii\.gz|mat)$/i;
+  /^(mr|y_mr|surfaces|p1mr|p2mr|p3mr|neuromorphometrics_mr|aal3_mr|acpcmm|ct)\.(nii|nii\.gz|mat)$/i;
 const fileKey = (name) =>
   name.toLowerCase().replace(/\.(nii\.gz|nii|mat)$/, "");
 
@@ -144,7 +144,7 @@ export function makeMenu({ plans, anatomy }) {
     for (const f of csvs) await importFile(f);
   });
 
-  // A patient's LeGUI files: hand them to epilens on this computer, which moves this plan onto the patient's brain
+  // A patient's CAT12 files
   async function attachPatient(dropped) {
     const plan = plans.current;
     const files = dropped.filter((f) => PATIENT_FILE.test(f.name));
@@ -156,7 +156,7 @@ export function makeMenu({ plans, anatomy }) {
         `These files are in the drop more than once, so it isn't clear which patient they belong to:\n${twice
           .flat()
           .map((f) => f.path || f.name)
-          .join("\n")}\n\nDrop just the patient's Registered folder.`,
+          .join("\n")}\n\nDrop just the patient's CAT12 folder.`,
       );
     let name = null;
     if (/^Plan \d+$/.test(plan.name)) {
