@@ -67,7 +67,8 @@ const adjust = makeAdjust({
 makeSlice({ view, plans });
 const sections = makeSections({ view, plans, atlas, anatomy });
 const ui = makeUI({ plans, atlas, layer, view, adjust, anatomy });
-const menu = makeMenu({ plans, anatomy });
+let stopped = false;
+const menu = makeMenu({ plans, anatomy, onQuit: () => (stopped = true) });
 
 plans.onChange(() => {
   layer.draw(plans.current, plans.selected);
@@ -138,16 +139,19 @@ function showStatus() {
 }
 plans.onSaveStatus = showStatus;
 async function ping() {
+  if (stopped) return;
   const ok = await fetch("api/ping").then(
     (r) => r.ok,
     () => false,
   );
+  if (stopped) return;
   if (ok && plans.unsaved.size) plans.flush();
   online = ok;
   showStatus();
   setTimeout(ping, ok ? 5000 : 1500);
 }
 ping();
+window.addEventListener("pagehide", () => plans.flushKeepalive());
 
 window.epilens = {
   view,

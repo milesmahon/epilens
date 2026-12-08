@@ -153,6 +153,22 @@ export class Plans {
     }
   }
 
+  flushKeepalive() {
+    if (this.paused) return;
+    for (const p of this.list) {
+      if (!(p.id in this._timers) && !this.unsaved.has(p.id)) continue;
+      clearTimeout(this._timers[p.id]);
+      delete this._timers[p.id];
+      p.updated = now();
+      fetch(`api/plans/${p.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(p),
+        keepalive: true,
+      }).catch(() => {});
+    }
+  }
+
   _touch(plan = this.current) {
     this._save(plan);
     this._emit();
@@ -182,10 +198,10 @@ export class Plans {
     this._emit();
   }
 
-  add(name, plan = null) {
+  add(name, plan = null, { save = true } = {}) {
     plan = plan || newPlan(name);
     this.list.push(plan);
-    this._save(plan, 0);
+    if (save) this._save(plan, 0);
     this.switchTo(plan.id);
     return plan;
   }

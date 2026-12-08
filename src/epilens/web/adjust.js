@@ -1,5 +1,5 @@
 // Moving electrode ends by dragging the handles in 3D or with the nudge buttons
-import { axis, dist } from "./plan.js";
+import { axis, dist, spacingOf } from "./plan.js";
 
 const MIN_LENGTH = 1; // mm
 
@@ -36,6 +36,7 @@ export function makeAdjust({ plans, atlas, layer, view, frozen = false }) {
       ...e.target,
       xyz,
       text: endText(r, xyz),
+      abbrev: r ? r.hemi + r.abbrev : "",
       region: r ? r.name : null,
       mode: "moved",
     };
@@ -52,11 +53,18 @@ export function makeAdjust({ plans, atlas, layer, view, frozen = false }) {
         sign = which === "target" ? -1 : 1;
       p = other.map((v, i) => v + sign * MIN_LENGTH * u[i]);
     }
+    const nextEntry = which === "entry" ? surfaceEntry(e, e.target.xyz, p) : e.entry;
+    const nextTarget = which === "target" ? targetAt(e, p) : e.target;
+    const n_contacts = atlas.fitContacts(
+      nextTarget.xyz,
+      nextEntry.xyz,
+      spacingOf(e, plans.current.settings),
+    );
     plans.update(
       eid,
       which === "entry"
-        ? { entry: surfaceEntry(e, e.target.xyz, p) }
-        : { target: targetAt(e, p) },
+        ? { entry: nextEntry, n_contacts }
+        : { target: nextTarget, n_contacts },
     );
   }
 
@@ -105,15 +113,16 @@ export function makeAdjust({ plans, atlas, layer, view, frozen = false }) {
       drag.to,
     );
   });
-  const endDrag = () => {
+  const finishDrag = (commit) => {
     if (!drag) return;
     const { eid, which, to } = drag;
     drag = null;
     controls.enabled = true;
-    if (to) moveEnd(eid, which, to);
+    if (commit && to) moveEnd(eid, which, to);
+    else if (to) plans._emit(); // revert preview line & entry spot on cancel
   };
-  canvas.addEventListener("pointerup", endDrag);
-  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("pointerup", () => finishDrag(true));
+  canvas.addEventListener("pointercancel", () => finishDrag(false));
 
   return { moveEnd, nudge, frozen };
 }

@@ -82,9 +82,10 @@ const cortexFrag = `
   void main() {
     if (clipped(vW)) discard;
     vec3 n = normalize(vN), v = normalize(vV);
-    float facing = abs(dot(n, v)), f = pow(1.0 - facing, 2.5);
-    vec3 glassC = color * (1.0 - 0.25 * f) * (1.0 - 0.3 * vS);
-    float glassA = (base + rim * f) * opacity;
+    float facing = abs(dot(n, v)), f = pow(1.0 - facing, 2.0);
+    vec3 glassAl = mix(vec3(0.46, 0.56, 0.63), color * 0.55, vS);
+    vec3 glassC = glassAl * (0.42 + 0.58 * facing) * (1.0 - 0.22 * f);
+    float glassA = (base + rim * f + 0.14 * vS) * opacity;
     vec3 albedo = mix(vec3(0.86, 0.84, 0.82), vec3(0.42, 0.40, 0.40), vS);
     vec3 solidC = albedo * (0.28 + 0.72 * facing) + 0.08 * pow(facing, 24.0);
     vec4 c = vec4(mix(glassC, solidC, solid), mix(glassA, 1.0, solid));
@@ -92,18 +93,38 @@ const cortexFrag = `
     vec4 red = vec4(entryColor * mix(1.0, 0.45 + 0.55 * facing, solid), mix(0.9, 1.0, solid));
     gl_FragColor = mix(c, red, spot);
   }`;
-const CORTEX_INK = 0x3a5563;
+// depth-only prepass on cortex so the glass outline only draws outermost layer (reduces "bubbly" overdraw appearance)
+const depthFrag = `
+  varying vec3 vW;
+  ${clipGLSL}
+  void main() {
+    if (clipped(vW)) discard;
+    gl_FragColor = vec4(0.0);
+  }`;
+const cortexDepthMaterial = () =>
+  new THREE.ShaderMaterial({
+    vertexShader: cortexVert,
+    fragmentShader: depthFrag,
+    transparent: true, // stays in transparent pass after deep structures (renderOrder 2)
+    colorWrite: false,
+    depthWrite: true,
+    depthTest: true,
+    side: THREE.FrontSide,
+    uniforms: { clip },
+  });
+const CORTEX_INK = 0x243b47;
 const cortexMaterial = (color) =>
   new THREE.ShaderMaterial({
     vertexShader: cortexVert,
     fragmentShader: cortexFrag,
     transparent: true,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    depthFunc: THREE.LessEqualDepth,
+    side: THREE.FrontSide,
     uniforms: {
       color: { value: new THREE.Color(color) },
-      base: { value: 0.012 },
-      rim: { value: 0.42 },
+      base: { value: 0.14 },
+      rim: { value: 0.44 },
       opacity: { value: 1 },
       solid: { value: 0 },
       clip,
@@ -168,6 +189,7 @@ export function initScene(stage, anatomy) {
   setView("oblique");
 
   const hull = [],
+    hullDepth = [],
     deep = [];
   for (const m of anatomy.meshes) {
     const g = new THREE.BufferGeometry();
@@ -183,7 +205,7 @@ export function initScene(stage, anatomy) {
     );
     g.computeVertexNormals();
     const isHull = m.kind === "hull";
-    if (isHull)
+    if (isHull) {
       g.setAttribute(
         "sulc",
         new THREE.BufferAttribute(
@@ -193,28 +215,42 @@ export function initScene(stage, anatomy) {
           1,
         ),
       );
+      const depthMesh = new THREE.Mesh(g, cortexDepthMaterial());
+      depthMesh.renderOrder = 3;
+      hullDepth.push(depthMesh);
+      scene.add(depthMesh);
+    }
     const mesh = new THREE.Mesh(
       g,
       isHull ? cortexMaterial(CORTEX_INK) : glass(m.color, 0.3, 0.5),
     );
-    mesh.renderOrder = isHull ? 3 : 2;
+    mesh.renderOrder = isHull ? 4 : 2;
     mesh.userData = { name: m.name };
     (isHull ? hull : deep).push(mesh);
     scene.add(mesh);
   }
-  const setGlass = (meshes, v, { cull }) =>
-    meshes.forEach((m) => {
+  let hasClip = false;
+  const syncHullSide = () => {
+    const side = hasClip ? THREE.DoubleSide : THREE.FrontSide;
+    hull.forEach((m) => {
+      m.material.side = side;
+    });
+    hullDepth.forEach((m) => {
+      m.material.side = side;
+    });
+  };
+  const setGlass = (meshes, v, { depthPass } = {}) =>
+    meshes.forEach((m, i) => {
       const u = m.material.uniforms,
         solid = Math.max(0, Math.min(1, (v - 0.5) / 0.5));
       u.opacity.value = Math.min(v, 0.5) * 2;
       u.solid.value = solid;
-      m.material.depthWrite = solid > 0;
-      if (cull)
-        m.material.side = solid > 0 ? THREE.FrontSide : THREE.DoubleSide;
+      m.material.depthWrite = solid >= 1;
       m.visible = v > 0;
+      if (depthPass) depthPass[i].visible = v > 0 && solid < 1;
     });
-  const setHull = (v) => setGlass(hull, v, { cull: true });
-  const setDeep = (v) => setGlass(deep, v, { cull: false });
+  const setHull = (v) => setGlass(hull, v, { depthPass: hullDepth });
+  const setDeep = (v) => setGlass(deep, v);
   // spots is a list of { at: [x, y, z], dir: unit vector along the track }. cortexFrag paints them
   const setEntries = (spots) =>
     hull.forEach((m) => {
@@ -228,10 +264,12 @@ export function initScene(stage, anatomy) {
     });
   setHull(0.5);
   // plane is a THREE.Plane, or null for no cut
-  const setClip = (plane) =>
-    plane
-      ? clip.value.set(...plane.normal.toArray(), plane.constant)
-      : clip.value.set(0, 0, 0, 0);
+  const setClip = (plane) => {
+    hasClip = !!plane;
+    syncHullSide();
+    if (plane) clip.value.set(...plane.normal.toArray(), plane.constant);
+    else clip.value.set(0, 0, 0, 0);
+  };
 
   const views = document.getElementById("views");
   for (const k of Object.keys(VIEWS)) {

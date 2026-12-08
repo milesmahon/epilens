@@ -77,6 +77,7 @@ def _missing_payload(atlas: Atlas) -> bytes:
 
 def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
     app = Flask(__name__, static_folder="web", static_url_path="")
+    state_lock = threading.Lock()
     patients: dict[str, Patient] = {}           # plan id -> patient brain, in memory only
     uploads: dict[str, dict[str, bytes]] = {}   # plan id -> files the page handed over (same computer), until attached
 
@@ -91,7 +92,10 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
 
     @app.after_request
     def no_cache(r):
-        r.headers["Cache-Control"] = "no-store"  # always load the current page and scripts
+        if request.path.startswith("/vendor/"):
+            r.headers["Cache-Control"] = "public, max-age=86400"
+        else:
+            r.headers["Cache-Control"] = "no-store"  # always load the current page and scripts
         return r
 
     @app.errorhandler(Exception)
@@ -123,7 +127,8 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
         plan_id = request.args.get("plan")
         if not plan_id or space_of(stored(plan_id)) != "patient":
             return app.response_class(anatomy_payload(), mimetype="application/json")
-        p = patients.get(plan_id)
+        with state_lock:
+            p = patients.get(plan_id)
         return app.response_class(p.payload if p else _missing_payload(atlas), mimetype="application/json")
 
     @app.get("/api/t1")
@@ -135,10 +140,18 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
         plan_id = request.args.get("plan")
         use, space = atlas, "mni"
         if plan_id and space_of(stored(plan_id)) == "patient":
-            if plan_id not in patients:
+            with state_lock:
+                pat = patients.get(plan_id)
+            if pat is None:
                 raise ValueError("The patient's imaging isn't loaded.")
-            use, space = patients[plan_id].atlas, "patient"
-        return dataclasses.asdict(parse(request.args.get("q", ""), use, float(request.args.get("spacing") or 5.0), space))
+            use, space = pat.atlas, "patient"
+        try:
+            spacing = float(request.args.get("spacing") or 5.0)
+        except ValueError:
+            spacing = 5.0
+        if not (np.isfinite(spacing) and spacing > 0):
+            spacing = 5.0
+        return dataclasses.asdict(parse(request.args.get("q", ""), use, spacing, space))
 
     @app.post("/api/plans/<plan_id>/patient/files/<name>")
     def patient_file(plan_id, name):
@@ -146,22 +159,27 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
         key = file_key(name)
         if key is None:
             raise ValueError("not a patient file")
-        if request.args.get("first"):   # a new attempt: forget files from one that was abandoned
-            uploads.pop(plan_id, None)
-        uploads.setdefault(plan_id, {})[key] = request.get_data(cache=False)   # kept in memory, never written
+        data = request.get_data(cache=False)   # kept in memory, never written
+        with state_lock:
+            if request.args.get("first"):   # a new attempt: forget files from one that was abandoned
+                uploads.pop(plan_id, None)
+            uploads.setdefault(plan_id, {})[key] = data
         return {"received": key}
 
     @app.post("/api/plans/<plan_id>/patient")
     def attach_patient(plan_id):
         plan = stored(plan_id)
-        files = uploads.pop(plan_id, {})   # released whether or not loading works; the page re-sends every file
+        with state_lock:
+            files = uploads.pop(plan_id, {})   # released whether or not loading works; the page re-sends every file
         patient = load_patient(files, atlas)   # PatientError -> 400, nothing changed
         warnings = list(patient.warnings)
         if space_of(plan) != "patient":
             plan, more = convert_plan(plan, patient.warp.to_patient, patient.atlas, "patient")
             plan = store.save(plan)
             warnings += more
-        patients[plan_id] = patient
+        with state_lock:
+            stored(plan_id)   # abort 404 without retaining imaging if the plan was deleted while loading
+            patients[plan_id] = patient
         return {"plan": plan, "warnings": warnings}
 
     @app.get("/api/plans")
@@ -178,8 +196,9 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
     @app.delete("/api/plans/<plan_id>")
     def delete_plan(plan_id):
         store.delete(plan_id)
-        patients.pop(plan_id, None)   # delete the imaging along with the plan
-        uploads.pop(plan_id, None)
+        with state_lock:
+            patients.pop(plan_id, None)   # delete the imaging along with the plan
+            uploads.pop(plan_id, None)
         return {"deleted": plan_id}
 
     @app.post("/api/export/<plan_id>")
@@ -188,7 +207,8 @@ def create_app(atlas: Atlas, store: PlanStore, on_ping, on_quit) -> Flask:
             plan = store.load(plan_id)
         except FileNotFoundError:
             abort(404)
-        pat = patients.get(plan_id)
+        with state_lock:
+            pat = patients.get(plan_id)
         if space_of(plan) == "patient":
             csv_text = to_csv(plan, pat.atlas if pat else None, pat.warp if pat else None)
         else:

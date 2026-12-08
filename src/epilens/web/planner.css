@@ -382,7 +382,7 @@ input[type="range"] {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse 75% 70% at 50% 46%, #fdfefe 0%, #f2f6f8 55%, #e3eaed 100%);
+  background: radial-gradient(ellipse 75% 70% at 50% 46%, #dce4e9 0%, #ccd7de 55%, #bac8d1 100%);
 }
 #stage canvas {
   position: absolute;
@@ -391,7 +391,7 @@ input[type="range"] {
 }
 .orient {
   position: absolute;
-  color: var(--quiet);
+  color: var(--graphite);
   font-weight: 650;
   font-size: var(--t-small);
   pointer-events: none;

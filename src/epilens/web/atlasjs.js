@@ -51,25 +51,34 @@ export function makeAtlas(anatomy) {
     return best;
   };
   const inside = (p) => value(p) > 0;
-  // The last point still inside the brain, going from p in direction u
+  // The furthest point still inside the brain, going from p in direction u
   const exitPoint = (p, u) => {
     let last = p;
     for (let s = 0.5; s < 300; s += 0.5) {
       const q = p.map((v, i) => v + s * u[i]);
-      if (!inside(q)) break;
-      last = q;
+      if (inside(q)) last = q;
     }
     return last;
+  };
+  const fitContacts = (target, entry, spacing) => {
+    const len = Math.hypot(
+      entry[0] - target[0],
+      entry[1] - target[1],
+      entry[2] - target[2],
+    );
+    return Math.max(1, Math.min(16, Math.floor(len / spacing) + 1));
   };
   return {
     labels,
     shape: [nx, ny, nz],
     toVoxel,
     regions,
+    missing: !!anatomy.missing,
     labelAt,
     regionAt: (p) => regions[value(p)] || null,
     surfaceRegion,
     inside,
     exitPoint,
+    fitContacts,
   };
 }

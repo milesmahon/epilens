@@ -251,7 +251,7 @@ def _from_rows(rows: list[list[str]], atlas: Atlas | None, name: str | None) -> 
         if not name_col:
             raise ValueError(f"Couldn't tell the electrodes apart: expected an electrode name column, or contact "
                              f"labels like 'LAH1' in the {combined!r} column.")
-        electrodes = _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes)
+        electrodes = _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes, space)
     else:
         raise ValueError("This doesn't look like an epilens CSV. Expected columns: an electrode name plus entry_x, entry_y, entry_z, target_x, target_y, "
                          "target_z — or an electrode name plus x, y, z for each contact.")
@@ -283,6 +283,8 @@ def _from_ends(recs, name_col, atlas, space="mni"):
             continue
         xyz = lambda p: [_num(r, f"{p}_{a}", nm) for a in "xyz"]
         spacing = _num(r, "spacing", nm) if r.get("spacing") else None
+        if spacing is not None and not (np.isfinite(spacing) and spacing > 0):
+            spacing = None
         n = int(_num(r, "n_contacts", nm)) if r.get("n_contacts") else None
         target = _target(xyz("target"), atlas, r.get("target", ""), space)
         if target["xyz"] == xyz("entry"):
@@ -292,7 +294,7 @@ def _from_ends(recs, name_col, atlas, space="mni"):
     return list(seen.values())
 
 
-def _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes):
+def _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes, space="mni"):
     # Turn rows of contacts into electrodes.
     # A lead with a long gap between groups of contacts becomes one electrode per group
     groups: dict[str, list] = {}
@@ -305,6 +307,11 @@ def _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes):
     leads, skipped = {}, []
     for nm, pts in groups.items():
         pts.sort(key=lambda kp: kp[0])
+        dedup = []
+        for k, p in pts:
+            if all(np.linalg.norm(np.asarray(p) - np.asarray(q)) > 1e-6 for _, q in dedup):
+                dedup.append((k, p))
+        pts = dedup
         xyz = np.array([p for _, p in pts])
         if len(xyz) >= 3:
             s = np.linalg.svd(xyz - xyz.mean(0), compute_uv=False)
@@ -321,7 +328,10 @@ def _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes):
         # Contact 1 should be the deepest. The tip is the end with more brain beyond it, so each
         # lead votes on which end is its tip, and the file is flipped if most leads say contact 1 is outermost.
         def beyond(p, q):   # mm of brain on the line that starts at p and goes away from q
-            u = (p - q) / np.linalg.norm(p - q)
+            norm = np.linalg.norm(p - q)
+            if norm == 0:
+                return 0.0
+            u = (p - q) / norm
             return 0.5 * sum(atlas.inside(p + s * u) for s in np.arange(0.5, 200, 0.5))
         diffs = [beyond(x[0], x[-1]) - beyond(x[-1], x[0]) for _, x in leads.values() if len(x) > 1]
         vote = sum(np.sign(d) for d in diffs if abs(d) >= 10)
@@ -331,26 +341,25 @@ def _from_contacts(recs, name_col, contact_col, xyz_cols, atlas, notes):
     out, gapped = [], []
     for nm, (ks, xyz) in leads.items():
         if len(xyz) == 1:   # a single contact points straight out to the side
-            target = _target(xyz[0], atlas)
+            target = _target(xyz[0], atlas, space=space)
             entry = xyz[0] + [10.0 if xyz[0][0] >= 0 else -10.0, 0, 0]
-            out.append(_electrode(nm, target, _entry(entry, target, atlas), 1, None, atlas))
+            out.append(_electrode(nm, target, _entry(entry, target, atlas, space=space), 1, None, atlas))
             continue
         gaps = np.linalg.norm(np.diff(xyz, axis=0), axis=1)
-        if gaps.min() <= 0:
-            raise ValueError(f"Electrode {nm!r}: contacts share the same position")
         med = float(np.median(gaps))
         cuts = [i + 1 for i, g in enumerate(gaps) if g > max(2.5 * med, med + 5)]
         segs = [(a, b) for a, b in zip([0, *cuts], [*cuts, len(xyz)])]
         if len(segs) > 1:
             gapped.append(nm)
-        outward = (xyz[-1] - xyz[0]) / np.linalg.norm(xyz[-1] - xyz[0])
+        span = np.linalg.norm(xyz[-1] - xyz[0])
+        outward = (xyz[-1] - xyz[0]) / span if span > 0 else np.array([1.0, 0.0, 0.0])
         for a, b in sorted(segs, key=lambda ab: min(ks[ab[0]:ab[1]])):
             seg = xyz[a:b]
             label = nm if len(segs) == 1 else f"{nm} {min(ks[a:b]):g}-{max(ks[a:b]):g}"
             spacing = round(float(np.median(gaps[a:b - 1])), 2) if b - a > 1 else None
-            target = _target(seg[0], atlas)
+            target = _target(seg[0], atlas, space=space)
             entry = xyz[-1] if b < len(xyz) or b - a > 1 else seg[0] + 10 * outward
-            out.append(_electrode(label, target, _entry(entry, target, atlas), b - a, spacing, atlas))
+            out.append(_electrode(label, target, _entry(entry, target, atlas, space=space), b - a, spacing, atlas))
     if gapped:
         names = gapped[0] if len(gapped) == 1 else f"{', '.join(gapped[:-1])} and {gapped[-1]}"
         notes.append(f"{names} {'has' if len(gapped) == 1 else 'each have'} groups of contacts with a gap between "

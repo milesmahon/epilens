@@ -211,7 +211,7 @@ def _resolve_inner(text: str, atlas: Atlas, spacing: float, depth: int) -> Parse
     n_contacts = None
     m = COUNT_RE.search(work) or BARE_NUM_RE.search(work)
     if m:
-        n_contacts = int(m.group(1))
+        n_contacts = max(1, min(32, int(m.group(1))))
         work = work[:m.start()] + " " + work[m.end():]
 
     unknown, fuzzy, mentions = [], [], []

@@ -205,19 +205,21 @@ export function makeUI({ plans, atlas, layer, view, adjust, anatomy }) {
       e.entry.mode === "lateral"
         ? text
         : `entry ${fmt(e.entry.xyz)}, ${text} target`;
-    resolve(phrase, (p) =>
+    resolve(phrase, (p) => {
+      const next = electrodeFrom(p);
       plans.update(
         e.id,
         e.entry.mode === "lateral"
-          ? { target: electrodeFrom(p).target, entry: electrodeFrom(p).entry }
-          : { target: electrodeFrom(p).target },
-      ),
-    );
+          ? { target: next.target, entry: next.entry, n_contacts: next.n_contacts }
+          : { target: next.target, n_contacts: next.n_contacts },
+      );
+    });
   }
   function editEntry(e, text) {
-    resolve(`target ${fmt(e.target.xyz)}, ${text} entry`, (p) =>
-      plans.update(e.id, { entry: electrodeFrom(p).entry }),
-    );
+    resolve(`target ${fmt(e.target.xyz)}, ${text} entry`, (p) => {
+      const next = electrodeFrom(p);
+      plans.update(e.id, { entry: next.entry, n_contacts: next.n_contacts });
+    });
   }
 
   let adjustOpen = false,
@@ -328,7 +330,7 @@ export function makeUI({ plans, atlas, layer, view, adjust, anatomy }) {
                   e.name,
                 ),
             h("span", { class: "gap" }),
-            out.length
+            out.length && !adjust.frozen
               ? h(
                   "span",
                   { class: "warn", title: "contacts outside the brain" },
@@ -529,6 +531,9 @@ export function makeUI({ plans, atlas, layer, view, adjust, anatomy }) {
     const hit = layer.pick(e);
     if (hit && hit.eid) plans.select(hit.eid);
   });
+  canvas.addEventListener("pointerleave", () => {
+    tip.style.display = "none";
+  });
   canvas.addEventListener("pointermove", (e) => {
     const hit = layer.pick(e);
     if (!hit || !hit.k) {
@@ -536,12 +541,26 @@ export function makeUI({ plans, atlas, layer, view, adjust, anatomy }) {
       return;
     }
     const el = plans.current.electrodes.find((x) => x.id === hit.eid);
+    if (!el) {
+      tip.style.display = "none";
+      return;
+    }
+    const region = atlas.missing ? "" : `<br>${esc(atlas.labelAt(hit.xyz))}`;
     tip.innerHTML =
-      `<b>${esc(el.name)}</b> · contact ${hit.k}<br>${esc(atlas.labelAt(hit.xyz))}` +
+      `<b>${esc(el.name)}</b> · contact ${hit.k}${region}` +
       `<br><span class="m">${anatomy.space === "patient" ? "AC-PC" : "MNI"} ${hit.xyz.map((v) => v.toFixed(1)).join(", ")}</span>`;
     tip.style.display = "block";
-    tip.style.left = e.offsetX + 14 + "px";
-    tip.style.top = e.offsetY + 14 + "px";
+    const stage = tip.parentElement;
+    const x = Math.min(
+      e.offsetX + 14,
+      Math.max(8, stage.clientWidth - tip.offsetWidth - 8),
+    );
+    const y = Math.min(
+      e.offsetY + 14,
+      Math.max(8, stage.clientHeight - tip.offsetHeight - 8),
+    );
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
   });
 
   function render() {

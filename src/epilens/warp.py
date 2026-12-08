@@ -43,7 +43,7 @@ class Warp:
             todo = np.flatnonzero(np.linalg.norm(err, axis=-1) > 1e-3)  # points already within 0.001 mm stop here
             if len(todo) == 0:
                 break
-            x[todo] += err[todo]
+            x[todo] += err[todo] @ self._start[:3, :3]
             err[todo] = p[todo] - self.to_patient(x[todo])
         residual = np.linalg.norm(err, axis=-1)
         if np.ndim(xyz) == 1:

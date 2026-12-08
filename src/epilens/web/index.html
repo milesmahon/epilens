@@ -148,11 +148,12 @@
       </aside>
     </div>
     <script type="module">
-      const fail = (e) =>
-        document.body.insertAdjacentHTML(
-          "beforeend",
-          `<pre class="err">${e.stack || e}</pre>`,
-        );
+      const fail = (e) => {
+        const pre = document.createElement("pre");
+        pre.className = "err";
+        pre.textContent = String(e?.stack || e);
+        document.body.append(pre);
+      };
       window.addEventListener("error", (e) => fail(e.error || e.message));
       import("./main.js").catch(fail);
     </script>

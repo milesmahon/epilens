@@ -7,7 +7,7 @@ const SEL = () =>
     .getPropertyValue("--accent")
     .trim();
 const PLATINUM = 0x5f6c76,
-  SHAFT = 0xaab6be,
+  SHAFT = 0x7c8a94,
   OUTSIDE = 0xc62828,
   ENTRY = 0xe5383b;
 const ENTRY_R = 2.2; // mm
@@ -20,7 +20,6 @@ export function makeElectrodeLayer(view, atlas) {
   scene.add(root);
   const labelsEl = document.getElementById("labels");
   let labels = [],
-    pickables = [],
     rings = [],
     handles = {},
     preview = null;
@@ -64,7 +63,6 @@ export function makeElectrodeLayer(view, atlas) {
     }
     labelsEl.replaceChildren();
     labels = [];
-    pickables = [];
     rings = [];
     handles = {};
     preview = null;
@@ -111,7 +109,7 @@ export function makeElectrodeLayer(view, atlas) {
       track.userData = { eid: e.id };
       g.add(track);
       cs.forEach((c, k) => {
-        const inside = atlas.inside(c);
+        const inside = atlas.missing || atlas.inside(c);
         const m = new THREE.Mesh(
           new THREE.CylinderGeometry(r, r, st.contact_len_mm, 16),
           new THREE.MeshStandardMaterial({
@@ -124,7 +122,6 @@ export function makeElectrodeLayer(view, atlas) {
         m.quaternion.copy(quat);
         m.userData = { eid: e.id, k: k + 1, xyz: c };
         g.add(m);
-        pickables.push(m);
       });
       // The entry is a red spot painted on the cortex by scene.js, or a red disc if it is down a sulcus
       const s = surfaceHit(e, u);
@@ -136,7 +133,7 @@ export function makeElectrodeLayer(view, atlas) {
         );
         dot.position.set(...e.entry.xyz);
         dot.quaternion.setFromUnitVectors(Z, new THREE.Vector3(...u));
-        dot.renderOrder = 4;
+        dot.renderOrder = 5;
         dot.userData = { eid: e.id };
         g.add(dot);
         if (sel) handles.dot = dot;

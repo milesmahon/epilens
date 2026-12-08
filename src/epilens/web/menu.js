@@ -1,6 +1,7 @@
 // The settings menu (hardware, import and quit), dropping files on the page, and Export CSV
 import { $, h } from "./dom.js";
 import { notify, ask, askText } from "./dialog.js";
+import { brainKey } from "./plan.js";
 import { rememberTabs } from "./ui.js";
 
 const DROP_TEXT =
@@ -35,7 +36,7 @@ async function filesIn(entries) {
   return out;
 }
 
-export function makeMenu({ plans, anatomy }) {
+export function makeMenu({ plans, anatomy, onQuit }) {
   const menu = $("menu");
   let applyTo = "all";
   const settingRow = (label, key, step) => {
@@ -89,8 +90,11 @@ export function makeMenu({ plans, anatomy }) {
         `Could not import ${file.name}:\n${body?.error || "can't reach epilens"}`,
       );
     const { notes, ...plan } = body;
-    plans.add(null, plan);
-    if (notes?.length)
+    const willReload = brainKey(plan) !== brainKey(plans.current);
+    if (willReload && notes?.length)
+      await notify(`Imported ${file.name}.\n\n${notes.join("\n\n")}`);
+    plans.add(null, plan, { save: false });
+    if (!willReload && notes?.length)
       await notify(`Imported ${file.name}.\n\n${notes.join("\n\n")}`);
   }
 
@@ -231,6 +235,11 @@ export function makeMenu({ plans, anatomy }) {
 
   async function quit() {
     if (!(await ask("Stop epilens? Plans are saved.", "Quit"))) return;
+    const waiting = plans.list.filter(
+      (p) => p.id in plans._timers || plans.unsaved.has(p.id),
+    );
+    await Promise.all(waiting.map((p) => plans.saveNow(p)));
+    onQuit?.();
     await fetch("api/quit", { method: "POST" }).catch(() => {});
     document.body.append(h("div", { class: "stopped" }, "epilens stopped."));
   }

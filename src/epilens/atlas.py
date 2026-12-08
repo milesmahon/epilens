@@ -129,6 +129,8 @@ class Atlas:
 
     def target_point(self, region: Region, modifier: str | None = None) -> np.ndarray:
         xyz, _ = self._voxels(region)
+        if not len(xyz):
+            raise ValueError(f"{region.name} is not present in this brain")
         return self._centroid_snapped(xyz[self._third(xyz, modifier)])
 
     def reaches_surface(self, region: Region) -> bool:
@@ -137,6 +139,8 @@ class Atlas:
 
     def entry_point(self, region: Region, modifier: str | None = None) -> np.ndarray:
         xyz, d = self._voxels(region)
+        if not len(xyz):
+            raise ValueError(f"{region.name} is not present in this brain")
         keep = self._third(xyz, modifier)
         surf = keep & (d <= SURFACE_MM)
         return self._centroid_snapped(xyz[surf if surf.any() else keep])
@@ -148,13 +152,14 @@ class Atlas:
         if n == 0:
             return o
         u = u / n
-        last = o
-        for s in np.arange(0.5, 300, 0.5):
-            p = o + s * u
-            if not self.inside(p):
-                break
-            last = p
-        return last
+        s = np.arange(0.5, 300, 0.5)
+        pts = o + s[:, None] * u
+        ijk = np.rint(pts @ self.inv[:3, :3].T + self.inv[:3, 3]).astype(int)
+        ok = np.all((ijk >= 0) & (ijk < self.labels.shape), axis=1)
+        inside = np.zeros(len(s), bool)
+        inside[ok] = self.labels[tuple(ijk[ok].T)] > 0
+        hits = np.flatnonzero(inside)
+        return pts[hits[-1]] if len(hits) else o
 
     def fit_contacts(self, target, entry, spacing: float) -> int:
         t = np.asarray(target, float)

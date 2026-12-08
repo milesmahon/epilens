@@ -182,7 +182,15 @@ export function makeSections({ view, plans, atlas, anatomy }) {
       lastSel = e && e.id;
       at.value = 0; // new electrode starts at its target
     }
-    if (e) at.max = Math.ceil(dist(e.target.xyz, e.entry.xyz));
+    if (e) {
+      const cs = contacts(e, plans.current.settings);
+      at.max = Math.ceil(
+        Math.max(
+          dist(e.target.xyz, e.entry.xyz),
+          dist(e.target.xyz, cs[cs.length - 1]),
+        ),
+      );
+    }
     at.hidden = !e;
     const key = JSON.stringify([
       panels.map((p) => [
@@ -247,50 +255,54 @@ export function makeSections({ view, plans, atlas, anatomy }) {
 
     // Draw the T1, one sample per pixel
     if (!scan) loadScan();
-    const img = new ImageData(w, hgt),
-      px = img.data;
-    const [nx, ny, nz] = scan ? scan.shape : [0, 0, 0],
-      vol = scan && scan.data;
-    const toVoxel = scan ? scan.toVoxel : new THREE.Matrix4();
-    const o = world(0.5, 0.5).applyMatrix4(toVoxel),
-      dx = world(1.5, 0.5).applyMatrix4(toVoxel).sub(o),
-      dy = world(0.5, 1.5).applyMatrix4(toVoxel).sub(o);
-    const at = (i, j, k) => vol[(i * ny + j) * nz + k];
-    for (let y = 0; y < hgt; y++)
-      for (let x = 0; x < w; x++) {
-        const vx = o.x + x * dx.x + y * dy.x,
-          vy = o.y + x * dx.y + y * dy.y,
-          vz = o.z + x * dx.z + y * dy.z;
-        const i = Math.floor(vx),
-          j = Math.floor(vy),
-          k = Math.floor(vz),
-          q = (y * w + x) * 4;
-        px[q + 3] = 255;
-        if (
-          i < 0 ||
-          j < 0 ||
-          k < 0 ||
-          i >= nx - 1 ||
-          j >= ny - 1 ||
-          k >= nz - 1
-        )
-          continue; // outside the scan: black
-        const fx = vx - i,
-          fy = vy - j,
-          fz = vz - k;
-        const c00 = at(i, j, k) * (1 - fz) + at(i, j, k + 1) * fz,
-          c01 = at(i, j + 1, k) * (1 - fz) + at(i, j + 1, k + 1) * fz,
-          c10 = at(i + 1, j, k) * (1 - fz) + at(i + 1, j, k + 1) * fz,
-          c11 = at(i + 1, j + 1, k) * (1 - fz) + at(i + 1, j + 1, k + 1) * fz;
-        px[q] =
-          px[q + 1] =
-          px[q + 2] =
-            (c00 * (1 - fy) + c01 * fy) * (1 - fx) +
-            (c10 * (1 - fy) + c11 * fy) * fx;
-      }
-    const off = new OffscreenCanvas(w, hgt);
-    off.getContext("2d").putImageData(img, 0, 0);
-    ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+    if (scan) {
+      const img = new ImageData(w, hgt),
+        px = img.data;
+      const [nx, ny, nz] = scan.shape,
+        vol = scan.data,
+        toVoxel = scan.toVoxel;
+      const o = world(0.5, 0.5).applyMatrix4(toVoxel),
+        dx = world(1.5, 0.5).applyMatrix4(toVoxel).sub(o),
+        dy = world(0.5, 1.5).applyMatrix4(toVoxel).sub(o);
+      const at = (i, j, k) => vol[(i * ny + j) * nz + k];
+      for (let y = 0; y < hgt; y++)
+        for (let x = 0; x < w; x++) {
+          const vx = o.x + x * dx.x + y * dy.x,
+            vy = o.y + x * dx.y + y * dy.y,
+            vz = o.z + x * dx.z + y * dy.z;
+          const i = Math.floor(vx),
+            j = Math.floor(vy),
+            k = Math.floor(vz),
+            q = (y * w + x) * 4;
+          px[q + 3] = 255;
+          if (
+            i < 0 ||
+            j < 0 ||
+            k < 0 ||
+            i >= nx - 1 ||
+            j >= ny - 1 ||
+            k >= nz - 1
+          )
+            continue; // outside the scan: black
+          const fx = vx - i,
+            fy = vy - j,
+            fz = vz - k;
+          const c00 = at(i, j, k) * (1 - fz) + at(i, j, k + 1) * fz,
+            c01 = at(i, j + 1, k) * (1 - fz) + at(i, j + 1, k + 1) * fz,
+            c10 = at(i + 1, j, k) * (1 - fz) + at(i + 1, j, k + 1) * fz,
+            c11 = at(i + 1, j + 1, k) * (1 - fz) + at(i + 1, j + 1, k + 1) * fz;
+          px[q] =
+            px[q + 1] =
+            px[q + 2] =
+              (c00 * (1 - fy) + c01 * fy) * (1 - fx) +
+              (c10 * (1 - fy) + c11 * fy) * fx;
+        }
+      const off = document.createElement("canvas");
+      off.width = w;
+      off.height = hgt;
+      off.getContext("2d").putImageData(img, 0, 0);
+      ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
+    }
     ctx.scale(dpr, dpr);
     // dark outline on everything drawn over the scan
     ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
@@ -329,7 +341,8 @@ export function makeSections({ view, plans, atlas, anatomy }) {
         const q = screen(c),
           inside = Math.abs(q[2]) <= SLAB;
         if (!inside && !isSel) continue;
-        ctx.fillStyle = ctx.strokeStyle = atlas.inside(c) ? col : OUTSIDE;
+        ctx.fillStyle = ctx.strokeStyle =
+          atlas.missing || atlas.inside(c) ? col : OUTSIDE;
         ctx.globalAlpha = inside ? 1 : 0.5;
         ctx.beginPath();
         ctx.arc(q[0], q[1], isSel ? 3.5 : 3, 0, 2 * Math.PI);

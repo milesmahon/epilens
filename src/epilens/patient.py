@@ -354,7 +354,7 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
     tissue += _sample(white, "p2mr", shape, affine, order=0)
     if csf is not None:   # with CSF the mask is the whole intracranial brain, ventricles and sulci included, like the template's
         tissue += _sample(csf, "p3mr", shape, affine, order=0)
-    mask = tissue > 0.5
+    mask = ndimage.binary_fill_holes(tissue > 0.5)
     del tissue, gray, white, csf
     if not mask.any():
         raise PatientError("p1MR (gray) and p2MR (white) are empty")
@@ -404,6 +404,15 @@ def load_patient(files: dict[str, bytes], template: Atlas) -> Patient:
         nmm_grid = _sample(nmm, "neuromorphometrics_mr", shape, affine, order=0).astype(np.int64)
         aal3_grid = _sample(aal3, "aal3_mr", shape, affine, order=0).astype(np.int64) if aal3 is not None else None
         labels = _with_native_atlases(labels, nmm_grid, aal3_grid, mask, template)
+    elif aal3 is not None:
+        aal3_grid = _sample(aal3, "aal3_mr", shape, affine, order=0).astype(np.int64)
+        parts = _source("aal3")
+        for side in "LR":
+            thalamus = np.isin(labels, [template.region(b, side).id for b in ("Thalamus", "Pulvinar", "Anterior Thalamic Nucleus")])
+            labels[thalamus] = template.region("Thalamus", side).id
+            for base in ("Pulvinar", "Anterior Thalamic Nucleus"):
+                rid = template.region(base, side).id
+                labels[thalamus & np.isin(aal3_grid, [n for n, r in parts.items() if r == rid])] = rid
     # Depth at 2 mm is plenty (it decides what counts as near the surface) and much faster than at 1 mm
     d2 = ndimage.distance_transform_edt(np.pad(mask[::2, ::2, ::2], 1))[1:-1, 1:-1, 1:-1] * 2
     depth = np.repeat(np.repeat(np.repeat(d2, 2, 0), 2, 1), 2, 2)[: shape[0], : shape[1], : shape[2]]
